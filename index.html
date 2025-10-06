@@ -1,0 +1,519 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ブロック崩しゲーム</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Yuji+Syuku&display=swap" rel="stylesheet">
+    <style>
+        body {
+            font-family: 'Yuji Syuku', serif;
+            touch-action: none; /* iOSでのダブルタップによるズームを防止 */
+        }
+        .font-pixel {
+            font-family: 'Press Start 2P', cursive;
+        }
+        canvas {
+            background: #1a1a2e;
+            background-image: 
+                radial-gradient(circle at 1px 1px, rgba(255,255,255,0.1) 1px, transparent 0);
+            background-size: 20px 20px;
+            display: block;
+            border-radius: 0.75rem;
+            box-shadow: 0 10px 20px rgba(0,0,0,0.2), 0 0 0 5px #16213e;
+        }
+        @keyframes warning-glow {
+            0%, 100% {
+                box-shadow: 0 10px 20px rgba(0,0,0,0.2), 0 0 0 5px #16213e;
+            }
+            50% {
+                box-shadow: 0 10px 20px rgba(233,69,96,0.4), 0 0 0 5px #e94560;
+            }
+        }
+        .warning-active {
+            animation: warning-glow 1s ease-in-out infinite;
+        }
+        @keyframes pulse {
+            0%, 100% {
+                opacity: 1;
+                transform: scale(1);
+            }
+            50% {
+                opacity: 0.7;
+                transform: scale(1.05);
+            }
+        }
+        .animate-pulse-fast {
+            animation: pulse 1s cubic-bezier(0.4, 0, 0.6, 1) infinite;
+        }
+    </style>
+</head>
+<body class="bg-[#0f172a] text-white flex items-center justify-center min-h-screen p-4">
+
+    <div id="game-container" class="w-full max-w-4xl text-center relative">
+        <h1 class="text-4xl md:text-5xl font-pixel text-[#e94560] mb-2">BLOCK BREAKER</h1>
+        <p class="mb-4 text-lg text-slate-300">迫りくるブロックをすべて壊そう！</p>
+        
+        <div class="flex justify-between items-center mb-4 text-lg font-pixel">
+            <div class="bg-[#16213e] px-4 py-2 rounded-lg">SCORE: <span id="score">0</span></div>
+            <div class="bg-[#16213e] px-4 py-2 rounded-lg">LIVES: <span id="lives">3</span></div>
+        </div>
+
+        <div class="relative">
+            <canvas id="gameCanvas" width="768" height="512"></canvas>
+        </div>
+
+
+        <div id="message-container" class="absolute inset-0 flex items-center justify-center bg-black bg-opacity-70 hidden">
+            <div class="text-center">
+                <h2 id="message" class="text-5xl font-pixel mb-8"></h2>
+                <button id="restartButton" class="font-pixel bg-[#e94560] hover:bg-[#c63a50] text-white font-bold py-3 px-6 rounded-lg shadow-lg transition-transform transform hover:scale-105">
+                    もう一度プレイ
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        document.addEventListener('DOMContentLoaded', () => {
+            const canvas = document.getElementById('gameCanvas');
+            const ctx = canvas.getContext('2d');
+            const scoreElement = document.getElementById('score');
+            const livesElement = document.getElementById('lives');
+            const messageContainer = document.getElementById('message-container');
+            const message = document.getElementById('message');
+            const restartButton = document.getElementById('restartButton');
+            
+            // Web Audio APIの準備
+            let audioContext;
+            
+            function initAudio() {
+                if (!audioContext) {
+                    try {
+                        audioContext = new (window.AudioContext || window.webkitAudioContext)();
+                    } catch (e) {
+                        console.error("Web Audio API is not supported in this browser");
+                    }
+                }
+            }
+            
+            // 最初のユーザー操作でオーディオを初期化
+            document.body.addEventListener('click', initAudio, { once: true });
+            document.body.addEventListener('keydown', initAudio, { once: true });
+
+
+            // レスポンシブ対応
+            function resizeCanvas() {
+                const container = document.getElementById('game-container');
+                const containerWidth = container.clientWidth;
+                const baseWidth = 768;
+                const baseHeight = 512;
+                const aspectRatio = baseWidth / baseHeight;
+                
+                if (containerWidth < baseWidth) {
+                    canvas.width = containerWidth;
+                    canvas.height = containerWidth / aspectRatio;
+                } else {
+                    canvas.width = baseWidth;
+                    canvas.height = baseHeight;
+                }
+            }
+            
+            window.addEventListener('resize', resizeCanvas);
+            resizeCanvas();
+
+            let score = 0;
+            let lives = 3;
+            let rightPressed = false;
+            let leftPressed = false;
+            let animationFrameId;
+            let nextGenerationTimeoutId = null; // ブロック追加タイマー
+            let comboCounter = 0; // コンボカウンター
+            const BLOCK_ADD_INTERVAL = 10000; // 10秒ごと
+
+            // ボールの設定
+            const ball = {
+                x: canvas.width / 2,
+                y: canvas.height - 30,
+                dx: 2.5,
+                dy: -2.5,
+                radius: 8,
+                color: '#00f5d4'
+            };
+
+            // パドルの設定
+            const paddle = {
+                height: 10,
+                width: 100,
+                x: (canvas.width - 100) / 2,
+                color: '#e94560'
+            };
+
+            // ブロックの設定
+            const brick = {
+                rowCount: 8,
+                columnCount: 16,
+                width: 42,
+                height: 15,
+                padding: 4,
+                offsetTop: 30,
+                offsetLeft: 16,
+                colors: ['#f94144', '#f8961e', '#f9c74f', '#90be6d', '#43aa8b', '#4d908e', '#277da1', '#577590']
+            };
+
+            let bricks = [];
+            function initBricks() {
+                bricks = [];
+                for (let c = 0; c < brick.columnCount; c++) {
+                    bricks[c] = [];
+                    for (let r = 0; r < brick.rowCount; r++) {
+                        // 最初は上4列だけブロックを配置
+                        const status = r < 4 ? 1 : 0;
+                        bricks[c][r] = { x: 0, y: 0, status: status };
+                    }
+                }
+            }
+
+            // イベントリスナー
+            document.addEventListener("keydown", keyDownHandler, false);
+            document.addEventListener("keyup", keyUpHandler, false);
+            document.addEventListener("mousemove", mouseMoveHandler, false);
+            document.addEventListener("touchmove", touchMoveHandler, false);
+
+            restartButton.addEventListener('click', () => {
+                document.location.reload();
+            });
+
+            function keyDownHandler(e) {
+                if (e.key == "Right" || e.key == "ArrowRight") {
+                    rightPressed = true;
+                } else if (e.key == "Left" || e.key == "ArrowLeft") {
+                    leftPressed = true;
+                }
+            }
+
+            function keyUpHandler(e) {
+                if (e.key == "Right" || e.key == "ArrowRight") {
+                    rightPressed = false;
+                } else if (e.key == "Left" || e.key == "ArrowLeft") {
+                    leftPressed = false;
+                }
+            }
+
+            function mouseMoveHandler(e) {
+                const scaleX = canvas.width / canvas.getBoundingClientRect().width;
+                const relativeX = (e.clientX - canvas.getBoundingClientRect().left) * scaleX;
+                if (relativeX > 0 && relativeX < canvas.width) {
+                    paddle.x = relativeX - paddle.width / 2;
+                }
+            }
+            
+            function touchMoveHandler(e) {
+                const touch = e.touches[0];
+                const scaleX = canvas.width / canvas.getBoundingClientRect().width;
+                const relativeX = (touch.clientX - canvas.getBoundingClientRect().left) * scaleX;
+                if (relativeX > 0 && relativeX < canvas.width) {
+                    paddle.x = relativeX - paddle.width / 2;
+                }
+                e.preventDefault();
+            }
+
+
+            // 描画関数
+            function drawBall() {
+                ctx.beginPath();
+                ctx.arc(ball.x, ball.y, ball.radius, 0, Math.PI * 2);
+                ctx.fillStyle = ball.color;
+                ctx.fill();
+                ctx.closePath();
+            }
+
+            function drawPaddle() {
+                ctx.beginPath();
+                ctx.rect(paddle.x, canvas.height - paddle.height - 5, paddle.width, paddle.height);
+                ctx.fillStyle = paddle.color;
+                ctx.fill();
+                ctx.closePath();
+            }
+
+            function drawComboText() {
+                if (comboCounter > 1) {
+                    ctx.font = "20px 'Press Start 2P'";
+                    ctx.fillStyle = "#f9c74f";
+                    ctx.textAlign = "left";
+                    ctx.fillText(`COMBO x${comboCounter}`, 20, canvas.height - 15);
+                }
+            }
+
+            function drawBricks() {
+                for (let c = 0; c < brick.columnCount; c++) {
+                    for (let r = 0; r < brick.rowCount; r++) {
+                        if (bricks[c][r].status == 1) {
+                            const brickX = (c * (brick.width + brick.padding)) + brick.offsetLeft;
+                            const brickY = (r * (brick.height + brick.padding)) + brick.offsetTop;
+                            bricks[c][r].x = brickX;
+                            bricks[c][r].y = brickY;
+                            
+                            // 致命判定：ブロックがパドルの高さまで来たらゲームオーバー
+                            if (brickY + brick.height > canvas.height - paddle.height - 5) {
+                                showEndMessage("GAME OVER");
+                                return;
+                            }
+
+                            ctx.beginPath();
+                            ctx.rect(brickX, brickY, brick.width, brick.height);
+                            ctx.fillStyle = brick.colors[r % brick.colors.length];
+                            ctx.fill();
+                            ctx.closePath();
+                        }
+                    }
+                }
+            }
+            
+            function collisionDetection() {
+                for(let c=0; c<brick.columnCount; c++) {
+                    for(let r=0; r<brick.rowCount; r++) {
+                        const b = bricks[c][r];
+                        if(b.status == 1) {
+                            // より正確な当たり判定（ボールの半径を考慮）
+                            if (ball.x > b.x - ball.radius &&
+                                ball.x < b.x + brick.width + ball.radius &&
+                                ball.y > b.y - ball.radius &&
+                                ball.y < b.y + brick.height + ball.radius) {
+                                
+                                // 衝突前のボールの位置を計算
+                                const prevBallY = ball.y - ball.dy;
+                                
+                                // 衝突前に上下に隙間があったか（=上下からの衝突か）を判断
+                                if (prevBallY - ball.radius >= b.y + brick.height || prevBallY + ball.radius <= b.y) {
+                                    ball.dy = -ball.dy;
+                                } else { // そうでなければ、左右からの衝突と判断
+                                    ball.dx = -ball.dx;
+                                }
+
+                                b.status = 0;
+                                comboCounter++;
+                                score += (1 * comboCounter); // コンボボーナス
+                                scoreElement.textContent = score;
+                                playBlockBreakSound();
+
+                                // 1フレームで1つのブロックのみを処理して、複雑な挙動を防ぐ
+                                return; 
+                            }
+                        }
+                    }
+                }
+            }
+            
+            function showEndMessage(msg) {
+                message.textContent = msg;
+                messageContainer.classList.remove('hidden');
+                cancelAnimationFrame(animationFrameId);
+                clearTimeout(nextGenerationTimeoutId); // タイマーを停止
+            }
+
+            // ブロックを追加し、下にずらす関数
+            function addAndShiftBricks() {
+                // 既存のブロックをすべて1段下にずらす
+                for (let r = brick.rowCount - 1; r > 0; r--) {
+                    for (let c = 0; c < brick.columnCount; c++) {
+                        bricks[c][r].status = bricks[c][r - 1].status;
+                    }
+                }
+                //一番上の列に新しいブロックを生成
+                for (let c = 0; c < brick.columnCount; c++) {
+                    bricks[c][0].status = 1;
+                }
+            }
+
+            function playBeep(frequency, duration) {
+                if (!audioContext) return;
+                const oscillator = audioContext.createOscillator();
+                const gainNode = audioContext.createGain();
+                oscillator.connect(gainNode);
+                gainNode.connect(audioContext.destination);
+
+                oscillator.type = 'sine';
+                oscillator.frequency.setValueAtTime(frequency, audioContext.currentTime);
+                gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + duration / 1000);
+
+                oscillator.start();
+                oscillator.stop(audioContext.currentTime + duration / 1000);
+            }
+
+            function playBlockBreakSound() {
+                if (!audioContext) return;
+                const oscillator = audioContext.createOscillator();
+                const gainNode = audioContext.createGain();
+                oscillator.connect(gainNode);
+                gainNode.connect(audioContext.destination);
+
+                const baseFreq = 261.63; // C4
+                const freq = baseFreq + (comboCounter * 20);
+                oscillator.type = 'square';
+                oscillator.frequency.setValueAtTime(freq, audioContext.currentTime);
+                gainNode.gain.setValueAtTime(0.2, audioContext.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.1);
+
+                oscillator.start();
+                oscillator.stop(audioContext.currentTime + 0.1);
+            }
+
+            function playPaddleHitSound() {
+                if (!audioContext) return;
+                const oscillator = audioContext.createOscillator();
+                const gainNode = audioContext.createGain();
+                oscillator.connect(gainNode);
+                gainNode.connect(audioContext.destination);
+                
+                oscillator.type = 'triangle';
+                oscillator.frequency.setValueAtTime(110, audioContext.currentTime); // A2
+                gainNode.gain.setValueAtTime(0.3, audioContext.currentTime);
+                gainNode.gain.exponentialRampToValueAtTime(0.0001, audioContext.currentTime + 0.15);
+
+                oscillator.start();
+                oscillator.stop(audioContext.currentTime + 0.15);
+            }
+
+            function scheduleNextGeneration() {
+                nextGenerationTimeoutId = setTimeout(() => {
+                    showWarningAndGenerate();
+                }, BLOCK_ADD_INTERVAL);
+            }
+
+            function showWarningAndGenerate(countdown = 3) {
+                if (countdown > 0) {
+                    if (countdown === 3) {
+                        canvas.classList.add('warning-active');
+                    }
+                    playBeep(440 + (3 - countdown) * 110, 150); // カウントダウンごとに音を高くする
+                    nextGenerationTimeoutId = setTimeout(() => {
+                        showWarningAndGenerate(countdown - 1);
+                    }, 1000);
+                } else {
+                    canvas.classList.remove('warning-active');
+                    playBeep(880, 200); // 最後の音
+                    addAndShiftBricks();
+                    scheduleNextGeneration();
+                }
+            }
+
+
+            function draw() {
+                ctx.clearRect(0, 0, canvas.width, canvas.height);
+                drawBricks();
+                drawBall();
+                drawPaddle();
+                drawComboText();
+                collisionDetection();
+
+                if (ball.x + ball.dx > canvas.width - ball.radius || ball.x + ball.dx < ball.radius) {
+                    ball.dx = -ball.dx;
+                }
+                if (ball.y + ball.dy < ball.radius) {
+                    ball.dy = -ball.dy;
+                } else if (ball.y + ball.dy > canvas.height - ball.radius) {
+                    if (ball.x > paddle.x && ball.x < paddle.x + paddle.width) {
+                        // パドルの中心からの距離を計算 (-1から1の範囲)
+                        const hitPoint = ball.x - (paddle.x + paddle.width / 2);
+                        const normalizedHitPoint = hitPoint / (paddle.width / 2);
+
+                        // 最大反射角（ボールの最大横速度）
+                        const maxDx = 4;
+                        ball.dx = normalizedHitPoint * maxDx;
+                        
+                        // 縦方向は常に反転
+                        ball.dy = -ball.dy;
+                        
+                        comboCounter = 0; // コンボをリセット
+                        playPaddleHitSound();
+                    } else {
+                        lives--;
+                        livesElement.textContent = lives;
+                        comboCounter = 0; // コンボをリセット
+                        if (!lives) {
+                            showEndMessage("GAME OVER");
+                        } else {
+                            ball.x = canvas.width / 2;
+                            ball.y = canvas.height - 30;
+                            ball.dx = 2.5;
+                            ball.dy = -2.5;
+                            paddle.x = (canvas.width - paddle.width) / 2;
+                        }
+                    }
+                }
+
+                if (rightPressed && paddle.x < canvas.width - paddle.width) {
+                    paddle.x += 7;
+                } else if (leftPressed && paddle.x > 0) {
+                    paddle.x -= 7;
+                }
+
+                ball.x += ball.dx;
+                ball.y += ball.dy;
+
+                animationFrameId = requestAnimationFrame(draw);
+            }
+
+            initBricks();
+            draw();
+            scheduleNextGeneration();
+        });
+    </script>
+</body>
+</html>
+/*
+ブロック崩しゲーム開発のご要望リスト
+ゲームの基本制作
+
+クラシックなブロック崩しゲームを作成。
+
+難易度の上昇
+
+ブロックの数を増やす。
+
+一定時間経過で、ブロックが一段ずつ迫ってくる機能を追加。
+
+残機を3に設定。
+
+ゲームオーバーの条件を設定。
+
+フィールドの拡大とゲームスピードの調整
+
+フィールドを広くし、ブロックの数をさらに増やす（段数1.5倍、列数2倍）。
+
+ブロックが生成されるペースを早める。
+
+ブロック生成の3秒前から告知する機能を追加。
+
+演出の変更とバランス調整
+
+告知方法を文字から「音」と「背景の点滅」に変更。
+
+ゲーム全体のスピードを少し落とす。
+
+スコアシステムの追加
+
+ボールがパドルに戻る前に連続でブロックを壊した場合に「コンボボーナス」が加算されるようにする。
+
+不具合の修正
+
+ボールを落として残機が減った際は、コンボがリセットされるように修正。
+
+ブロックが迫ってこなくなった不具合を修正。
+
+当たり判定の改善
+
+ボールがブロックの側面（横）の隙間に入り込んでしまう現象を修正。
+
+操作性の向上
+
+パドルに当たった位置によって、ボールが跳ね返る角度が変わるように調整（中央なら真上、端なら斜め）。
+
+仕様に関するご質問
+
+ゲームオーバーになる条件（ブロックがどのくらい迫ってきたらか）についての確認。*/
